@@ -12,7 +12,7 @@
 IAML* aml = nullptr;
 extern "C" __attribute__((visibility("default"))) const char* __GetModInfo()
 {
-    return "net.custom.bulletdent|BulletCarDent|3.0|CustomAuthor";
+    return "net.custom.bulletdent|BulletCarDent|3.1|CustomAuthor";
 }
 
 struct RwV3d { float x, y, z; };
@@ -58,8 +58,7 @@ btSoftBodyWorldInfo softBodyWorldInfo;
 struct BulletCarMesh {
     btSoftBody* softBody = nullptr;
     std::vector<btVector3> restPositions;
-    bool isActive = false;
-    int activeFrames = 0;
+    bool needsUpdate = false;
 };
 
 std::unordered_map<RpGeometry*, BulletCarMesh> bulletMeshMap;
@@ -85,11 +84,13 @@ void InitBulletWorld()
     softBodyWorldInfo.m_gravity.setValue(0, 0, 0);
     softBodyWorldInfo.m_sparsesdf.Initialize();
 }
+
 RpAtomic* BulletImpulseCallback(RpAtomic* atomic, void* data)
 {
     if (!atomic || !atomic->geometry || !data || !softWorld) return atomic;
     RpGeometry* geom = atomic->geometry;
-    if (geom->numVertices < 40 || geom->numVertices > 9500 || !geom->morphTarget) return atomic;
+    // Turunkan batas minimal vertex jadi 12 agar bemper dan kap mesin juga ikut terdeformasi!
+    if (geom->numVertices < 12 || geom->numVertices > 12000 || !geom->morphTarget) return atomic;
 
     RwV3d* verts = geom->morphTarget[0].verts;
     if (!verts) return atomic;
@@ -106,67 +107,62 @@ RpAtomic* BulletImpulseCallback(RpAtomic* atomic, void* data)
             carMesh.restPositions[i] = pos;
         }
         carMesh.softBody = new btSoftBody(&softBodyWorldInfo, geom->numVertices, btVerts.data(), nullptr);
-        for (int i = 0; i < geom->numVertices; i++)
-            for (int j = i + 1; j < geom->numVertices; j++)
-                if (btVerts[i].distance2(btVerts[j]) < 0.30f)
-                    carMesh.softBody->appendLink(i, j);
-
-        btSoftBody::Material* pm = carMesh.softBody->appendMaterial();
-        // Kekakuan logam rendah (0.16f) agar melipat permanen seperti kaleng remuk (VehDeform)
-        pm->m_kLST = 0.16f; pm->m_kAST = 0.16f;
-        carMesh.softBody->m_cfg.kDP = 0.18f;
-        carMesh.softBody->m_cfg.piterations = 2;
-        carMesh.softBody->setTotalMass(1200.0f, false);
         softWorld->addSoftBody(carMesh.softBody);
     }
 
     BulletImpulseData* imp = (BulletImpulseData*)data;
     float radSq = imp->radius * imp->radius;
 
-    for (int i = 0; i < carMesh.softBody->m_nodes.size(); i++)
+    if (RpGeometryLock_Orig) RpGeometryLock_Orig(geom, 0x01);
+
+    for (int i = 0; i < geom->numVertices; i++)
     {
         btSoftBody::Node& node = carMesh.softBody->m_nodes[i];
         btVector3 rest = carMesh.restPositions[i];
 
-        // Jaga ruang duduk pengemudi tengah agar tidak menutupi kamera/CJ, tapi izinkan bingkai kaca depan & moncong remuk
-        if (rest.y() > -0.55f && rest.y() < 0.25f && rest.z() > 0.35f) continue;
+        // Lindungi area kursi pengemudi (tengah)
+        if (rest.y() > -0.50f && rest.y() < 0.25f && rest.z() > 0.30f) continue;
 
-        float distSq = node.m_x.distance2(imp->localHitPos);
-        if (distSq < radSq)
+        // Gunakan jarak mendatar 2D (X dan Y) agar titik kontak bemper bawah tetap menarik kap mesin & pilar atas!
+        float dx = node.m_x.x() - imp->localHitPos.x();
+        float dy = node.m_x.y() - imp->localHitPos.y();
+        float distSq2D = dx * dx + dy * dy;
+
+        if (distSq2D < radSq)
         {
-            float factor = 1.0f - (std::sqrt(distSq) / imp->radius);
+            float factor = 1.0f - (std::sqrt(distSq2D) / imp->radius);
             factor = factor * factor;
 
-            // Arah lipatan menuju kabin tengah (longitudinal crumple) + sedikit menekuk ke bawah
-            btVector3 crumpleTarget(-rest.x() * 0.45f, -rest.y() * 0.85f, -0.22f);
-            if (crumpleTarget.length2() > 0.001f) crumpleTarget.normalize();
+            // Dorong bodi masuk menuju pusat mobil (crumple ke belakang/dalam)
+            btVector3 crumpleDir(-rest.x() * 0.55f, -rest.y() * 0.90f, -0.18f);
+            if (crumpleDir.length2() > 0.001f) crumpleDir.normalize();
 
-            btVector3 pushDir = (imp->localImpulse * 0.60f) + (crumpleTarget * 0.40f);
+            btVector3 pushDir = (imp->localImpulse * 0.50f) + (crumpleDir * 0.50f);
             if (pushDir.length2() > 0.001f) pushDir.normalize();
-            if (pushDir.z() > 0.05f) pushDir.setZ(-0.12f);
+            if (pushDir.z() > 0.05f) pushDir.setZ(-0.10f);
 
-            btVector3 displacement = pushDir * (imp->power * factor * 0.28f);
-            // Maksimal lipatan moncong/bodi hingga 0.62 meter (gaya VehDeform ekstrem)
-            if (((node.m_x + displacement) - rest).length() < 0.62f)
+            btVector3 displacement = pushDir * (imp->power * factor * 0.34f);
+            btVector3 newPos = node.m_x + displacement;
+
+            // Batas lipatan maksimal 0.72 meter agar moncong mobil benar-benar melipat seperti VehDeform
+            if ((newPos - rest).length() < 0.72f)
             {
-                node.m_x += displacement;
-                node.m_v += pushDir * (imp->power * factor * 0.65f);
+                node.m_x = newPos;
+                verts[i].x = newPos.x();
+                verts[i].y = newPos.y();
+                verts[i].z = newPos.z();
             }
         }
     }
 
-    carMesh.isActive = true;
-    carMesh.activeFrames = 25;
+    if (RpGeometryUnlock_Orig) RpGeometryUnlock_Orig(geom);
     return atomic;
 }
 
-// Fungsi membengkokkan roda (camber & pergeseran posisi) di sisi benturan
 void DeformNearestWheel(void* automobile, const btVector3& localHitPos, float power)
 {
-    // Array RwFrame* m_aCarNodes[25] pada CAutomobile (offset +0x648 di GTA SA 2.00 ARM32)
-    // Index node roda standar GTA SA: WHEEL_RF=2, WHEEL_RM=3, WHEEL_RB=4, WHEEL_LF=5, WHEEL_LM=6, WHEEL_LB=7
     RwFrame** carNodes = (RwFrame**)((uintptr_t)automobile + 0x648);
-    int wheelIndices[4] = { 2, 4, 5, 7 }; // Kanan Depan, Kanan Belakang, Kiri Depan, Kiri Belakang
+    int wheelIndices[4] = { 2, 4, 5, 7 };
 
     for (int idx : wheelIndices)
     {
@@ -177,17 +173,15 @@ void DeformNearestWheel(void* automobile, const btVector3& localHitPos, float po
         float dy = wheelFrame->modelling.pos.y - localHitPos.y();
         float dist = std::sqrt(dx * dx + dy * dy);
 
-        // Jika roda berada dalam radius 1.35m dari titik tabrakan
-        if (dist < 1.35f)
+        if (dist < 1.45f)
         {
-            float bend = std::min(power * 0.08f, 0.26f) * (1.0f - dist / 1.35f);
+            float bend = std::min(power * 0.11f, 0.32f) * (1.0f - dist / 1.45f);
             float sideSign = (wheelFrame->modelling.pos.x >= 0.0f) ? 1.0f : -1.0f;
 
-            // Miringkan sudut camber roda (peyang ke dalam/luar) & dorong sedikit ke arah bodi
             wheelFrame->modelling.up.x    += sideSign * bend;
             wheelFrame->modelling.right.z -= sideSign * bend;
-            wheelFrame->modelling.pos.x   -= sideSign * (bend * 0.22f);
-            wheelFrame->modelling.pos.y   += (localHitPos.y() > 0.0f ? -1.0f : 1.0f) * (bend * 0.25f);
+            wheelFrame->modelling.pos.x   -= sideSign * (bend * 0.28f);
+            wheelFrame->modelling.pos.y   += (localHitPos.y() > 0.0f ? -1.0f : 1.0f) * (bend * 0.32f);
         }
     }
 }
@@ -207,55 +201,22 @@ RpAtomic* ResetAtomicCallback(RpAtomic* atomic, void*)
                 for (int i = 0; i < count; i++)
                 {
                     it->second.softBody->m_nodes[i].m_x = it->second.restPositions[i];
-                    it->second.softBody->m_nodes[i].m_v.setZero();
                     verts[i].x = it->second.restPositions[i].x();
                     verts[i].y = it->second.restPositions[i].y();
                     verts[i].z = it->second.restPositions[i].z();
                 }
                 if (RpGeometryUnlock_Orig) RpGeometryUnlock_Orig(atomic->geometry);
-                it->second.isActive = false;
             }
         }
     }
     return atomic;
 }
 
-void StepBulletPhysics(float dt)
-{
-    if (!softWorld) return;
-    bool anyActive = false;
-    for (auto& pair : bulletMeshMap)
-        if (pair.second.isActive && pair.second.activeFrames > 0) { anyActive = true; break; }
-    if (!anyActive) return;
-
-    softWorld->stepSimulation(dt, 1, dt);
-    for (auto& pair : bulletMeshMap)
-    {
-        RpGeometry* geom = pair.first;
-        BulletCarMesh& carMesh = pair.second;
-        if (!carMesh.isActive || carMesh.activeFrames <= 0 || !carMesh.softBody || !geom->morphTarget) continue;
-
-        RwV3d* verts = geom->morphTarget[0].verts;
-        if (verts)
-        {
-            if (RpGeometryLock_Orig) RpGeometryLock_Orig(geom, 0x01);
-            int count = std::min((int)geom->numVertices, (int)carMesh.softBody->m_nodes.size());
-            for (int i = 0; i < count; i++)
-            {
-                const btVector3& pos = carMesh.softBody->m_nodes[i].m_x;
-                verts[i].x = pos.x(); verts[i].y = pos.y(); verts[i].z = pos.z();
-            }
-            if (RpGeometryUnlock_Orig) RpGeometryUnlock_Orig(geom);
-        }
-        if (--carMesh.activeFrames <= 0) carMesh.isActive = false;
-    }
-}
-
 void (*CAutomobile_VehicleDamage_Orig)(void* self, float damageIntensity, unsigned short component, void* damager, RwV3d* vecCoors, RwV3d* vecDir, int weapon);
 void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned short component, void* damager, RwV3d* vecCoors, RwV3d* vecDir, int weapon)
 {
     bool isGunshot = (weapon >= 22 && weapon <= 34);
-    if (self && vecCoors && damageIntensity > 4.0f && !isGunshot && RpClumpForAllAtomics_Orig)
+    if (self && vecCoors && damageIntensity > 3.5f && !isGunshot && RpClumpForAllAtomics_Orig)
     {
         RwMatrix* mat = *(RwMatrix**)((uintptr_t)self + 0x14);
         void* rwClump = *(void**)((uintptr_t)self + 0x18);
@@ -267,9 +228,9 @@ void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned 
                                      rx * mat->forward.x + ry * mat->forward.y + rz * mat->forward.z,
                                      rx * mat->up.x      + ry * mat->up.y      + rz * mat->up.z);
 
-            float power = std::min(damageIntensity * 0.045f, 3.6f);
+            float power = std::min(damageIntensity * 0.055f, 4.2f);
             imp.power = power;
-            imp.radius = 1.30f; // Radius crumple zone luas seperti VehDeform
+            imp.radius = 1.40f;
 
             if (vecDir)
                 imp.localImpulse.setValue(vecDir->x * mat->right.x   + vecDir->y * mat->right.y   + vecDir->z * mat->right.z,
@@ -283,12 +244,9 @@ void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned 
 
             RpClumpForAllAtomics_Orig(rwClump, BulletImpulseCallback, &imp);
 
-            // Bengkokkan roda & pecahkan kaca depan saat tabrakan keras
-            if (damageIntensity > 18.0f)
+            if (damageIntensity > 14.0f)
             {
                 DeformNearestWheel(self, imp.localHitPos, power);
-
-                // Pecahkan panel kaca depan (WINDSCREEN = 4, status = 2/3)
                 if (CDamageManager_SetPanelStatus_Orig)
                 {
                     void* damageMgr = (void*)((uintptr_t)self + 0x5B4);
@@ -296,7 +254,6 @@ void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned 
                 }
             }
 
-            // Fisika hentakan benturan (rebound & oleng)
             if (damageIntensity > 12.0f && vecDir)
             {
                 RwV3d* moveSpeed = (RwV3d*)((uintptr_t)self + 0x44);
@@ -310,8 +267,8 @@ void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned 
         }
     }
 
-    float scaledDamage = (!isGunshot && damageIntensity > 4.0f) ? (damageIntensity * 2.2f) : damageIntensity;
-    CAutomobile_VehicleDamage_Orig(self, scaledDamage, component, damager, vecCoors, vecDir, weapon);
+    float adjustedDamage = (!isGunshot && damageIntensity > 4.0f) ? (damageIntensity * 0.70f) : damageIntensity;
+    CAutomobile_VehicleDamage_Orig(self, adjustedDamage, component, damager, vecCoors, vecDir, weapon);
 }
 
 void (*CAutomobile_Fix_Orig)(void* self);
@@ -323,13 +280,6 @@ void CAutomobile_Fix_Hook(void* self)
         void* rwClump = *(void**)((uintptr_t)self + 0x18);
         if (rwClump) RpClumpForAllAtomics_Orig(rwClump, ResetAtomicCallback, nullptr);
     }
-}
-
-void (*CGame_Process_Orig)();
-void CGame_Process_Hook()
-{
-    CGame_Process_Orig();
-    StepBulletPhysics(0.025f);
 }
 
 extern "C" __attribute__((visibility("default"))) void OnModLoad()
@@ -347,9 +297,7 @@ extern "C" __attribute__((visibility("default"))) void OnModLoad()
 
     uintptr_t symVehicleDamage = aml->GetSym(hGTASA, "_ZN11CAutomobile13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType");
     uintptr_t symFix           = aml->GetSym(hGTASA, "_ZN11CAutomobile3FixEv");
-    uintptr_t symGameProcess   = aml->GetSym(hGTASA, "_ZN5CGame7ProcessEv");
 
     if (symVehicleDamage) aml->Hook((void*)symVehicleDamage, (void*)CAutomobile_VehicleDamage_Hook, (void**)&CAutomobile_VehicleDamage_Orig);
     if (symFix)           aml->Hook((void*)symFix, (void*)CAutomobile_Fix_Hook, (void**)&CAutomobile_Fix_Orig);
-    if (symGameProcess)   aml->Hook((void*)symGameProcess, (void*)CGame_Process_Hook, (void**)&CGame_Process_Orig);
 }
