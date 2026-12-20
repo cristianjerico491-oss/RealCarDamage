@@ -15,9 +15,10 @@ jobs:
 
       - name: Download AML SDK Headers
         run: |
-          git clone --depth 1 https://github.com/AndroidModLoader/GTA_SA_AML_Template.git /tmp/aml/tmp/aml
-          cp -r /tmp/aml/jni/mod ./mod
-          
+          SDK_REPO="RusJJ/AndroidModLoader"
+          git clone --depth 1 "https://github.com/${SDK_REPO}.git" /tmp/aml
+          cp -r /tmp/aml/mod ./mod
+        
 
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
