@@ -1,0 +1,36 @@
+name: Build AML 32-bit Plugin
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download AML SDK Headers
+        run: |
+          git clone --depth 1 https://github.com /tmp/aml
+          cp -r /tmp/aml/jni/mod ./mod
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r25c
+
+      - name: Compile .so Directly with Clang++
+        run: |
+          $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++ \
+            -shared -fPIC -O2 -std=c++17 -fvisibility=hidden \
+            -I. main.cpp -llog -o libRealisticCarDent.so
+
+      - name: Upload Compiled .so Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealisticCarDent-ARM32
+          path: libRealisticCarDent.so
