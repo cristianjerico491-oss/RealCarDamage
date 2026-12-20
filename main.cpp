@@ -10,7 +10,6 @@
 #include <cstdint>
 
 IAML* aml = nullptr;
-ILogger* logger = nullptr;
 extern "C" void* GetInterface(const char* name);
 
 extern "C" __attribute__((visibility("default"))) const char* __GetModInfo()
@@ -62,7 +61,7 @@ std::unordered_map<RpGeometry*, BulletCarMesh> bulletMeshMap;
 struct BulletImpulseData { btVector3 localHitPos, localImpulse; float radius; };
 
 void* hGTASA = nullptr;
-void* (*RpClumpForAllAtomics_Orig)(void* clump, void* (*callback)(RpAtomic*, void*), void* data) = nullptr;
+void* (*RpClumpForAllAtomics_Orig)(void* clump, RpAtomic* (*callback)(RpAtomic*, void*), void* data) = nullptr;
 void* (*RpGeometryLock_Orig)(RpGeometry* geometry, int lockMode) = nullptr;
 void* (*RpGeometryUnlock_Orig)(RpGeometry* geometry) = nullptr;
 
@@ -249,14 +248,13 @@ void CGame_Process_Hook()
 extern "C" __attribute__((visibility("default"))) void OnModLoad()
 {
     aml = (IAML*)GetInterface("AMLInterface");
-    logger = (ILogger*)GetInterface("LogInterface");
     if (!aml) return;
-    if (logger) logger->SetTag("BulletCarDent");
+    //if (logger) logger->SetTag("BulletCarDent");
         hGTASA = aml->GetLibHandle("libGTASA.so");
     if (!hGTASA) return;
 
     InitBulletWorld();
-    RpClumpForAllAtomics_Orig = (void* (*)(void*, void* (*)(RpAtomic*, void*), void*))aml->GetSym(hGTASA, "_Z20RpClumpForAllAtomicsP7RpClumpPFP8RpAtomicS2_PvES3_");
+    RpClumpForAllAtomics_Orig = (void* (*)(void*, RpAtomic* (*)(RpAtomic*, void*), void*))aml->GetSym(hGTASA, "_Z20RpClumpForAllAtomicsP7RpClumpPFP8RpAtomicS2_PvES3_");
     RpGeometryLock_Orig       = (void* (*)(RpGeometry*, int))aml->GetSym(hGTASA, "_Z14RpGeometryLockP10RpGeometryi");
     RpGeometryUnlock_Orig     = (void* (*)(RpGeometry*))aml->GetSym(hGTASA, "_Z16RpGeometryUnlockP10RpGeometry");
 
