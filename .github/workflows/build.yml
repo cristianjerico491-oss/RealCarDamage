@@ -1,4 +1,4 @@
-name: Build AML 32-bit Plugin
+name: Build AML 32-bit Bullet Physics Plugin
 
 on:
   push:
@@ -13,28 +13,31 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download AML SDK Headers
+      - name: Download AML SDK & Bullet3 Physics
         run: |
-          SDK_REPO="RusJJ/AndroidModLoader"
-          git clone --depth 1 "https://github.com/${SDK_REPO}.git" /tmp/aml
+          AML_REPO="RusJJ/AndroidModLoader"
+          BULLET_REPO="bulletphysics/bullet3"
+          git clone --depth 1 "https://github.com{AML_REPO}.git" /tmp/aml
+          git clone --depth 1 "https://github.com{BULLET_REPO}.git" /tmp/bullet3
           mkdir -p ./mod
           find /tmp/aml -name "*.h" -exec cp {} ./mod/ \;
-          
-        
 
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
 
-      - name: Compile .so Directly with Clang++
+      - name: Compile Bullet3 & Plugin to .so (ARM32)
         run: |
-          $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++ \
-            -shared -fPIC -O2 -std=c++17 -fvisibility=hidden \
-            -I. main.cpp -llog -o libRealisticCarDent.so
+          CLANG="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++"
+          BULLET_SRC=$(find /tmp/bullet3/src/LinearMath /tmp/bullet3/src/BulletCollision /tmp/bullet3/src/BulletDynamics /tmp/bullet3/src/BulletSoftBody -name "*.cpp")
+          $CLANG -shared -fPIC -O2 -std=c++17 -fvisibility=hidden \
+            -I. -I/tmp/bullet3/src \
+            main.cpp $BULLET_SRC \
+            -llog -o libBulletCarDent.so
 
       - name: Upload Compiled .so Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealisticCarDent-ARM32
-          path: libRealisticCarDent.so
+          name: BulletCarDent-ARM32
+          path: libBulletCarDent.so
