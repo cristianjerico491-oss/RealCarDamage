@@ -17,7 +17,9 @@ jobs:
         run: |
           SDK_REPO="RusJJ/AndroidModLoader"
           git clone --depth 1 "https://github.com/${SDK_REPO}.git" /tmp/aml
-          cp -r /tmp/aml/include/mod ./mod
+          mkdir -p ./mod
+          find /tmp/aml -name "*.h" -exec cp {} ./mod/ \;
+          
         
 
       - name: Setup Android NDK
