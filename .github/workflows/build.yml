@@ -17,8 +17,8 @@ jobs:
         run: |
           AML_REPO="RusJJ/AndroidModLoader"
           BULLET_REPO="bulletphysics/bullet3"
-          git clone --depth 1 "https://github.com{AML_REPO}.git" /tmp/aml
-          git clone --depth 1 "https://github.com{BULLET_REPO}.git" /tmp/bullet3
+          git clone --depth 1 "https://github.com/${AML_REPO}.git" /tmp/aml
+          git clone --depth 1 "https://github.com/${BULLET_REPO}.git" /tmp/bullet3
           mkdir -p ./mod
           find /tmp/aml -name "*.h" -exec cp {} ./mod/ \;
 
