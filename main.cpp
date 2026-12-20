@@ -10,7 +10,6 @@
 #include <cstdint>
 
 IAML* aml = nullptr;
-extern "C" void* GetInterface(const char* name);
 
 extern "C" __attribute__((visibility("default"))) const char* __GetModInfo()
 {
