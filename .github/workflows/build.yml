@@ -31,10 +31,11 @@ jobs:
         run: |
           CLANG="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++"
           BULLET_SRC=$(find /tmp/bullet3/src/LinearMath /tmp/bullet3/src/BulletCollision /tmp/bullet3/src/BulletDynamics /tmp/bullet3/src/BulletSoftBody -name "*.cpp")
-          $CLANG -shared -fPIC -O2 -std=c++17 -fvisibility=hidden \
+          $CLANG -shared -fPIC -O2 -std=c++17 -fvisibility=hidden -static-libstdc++ \
             -I. -I/tmp/bullet3/src \
             main.cpp $BULLET_SRC \
             -llog -o libBulletCarDent.so
+
 
       - name: Upload Compiled .so Artifact
         uses: actions/upload-artifact@v4
