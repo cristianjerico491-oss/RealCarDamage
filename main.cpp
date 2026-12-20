@@ -2,7 +2,7 @@
 #include <mod/logger.h>
 #include <unordered_map>
 
-MYMOD(net.custom.realdent, RealisticCarDent, 1.0, CustomAuthor)
+MYMOD("net.custom.realdent", "RealisticCarDent", "1.0", "CustomAuthor")
 
 void* hGTASA = nullptr;
 
@@ -56,13 +56,13 @@ extern "C" void OnModLoad()
         return;
     }
 
-    // Simbol terverifikasi 100% ada di libGTASA.so milikmu
-    void* symVehicleDamage = aml->GetSym(hGTASA, "_ZN11CAutomobile13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType");
-    void* symDestructor    = aml->GetSym(hGTASA, "_ZN11CAutomobileD2Ev");
+    // aml->GetSym mengembalikan uintptr_t pada SDK AML versi terbaru
+    uintptr_t symVehicleDamage = aml->GetSym(hGTASA, "_ZN11CAutomobile13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType");
+    uintptr_t symDestructor    = aml->GetSym(hGTASA, "_ZN11CAutomobileD2Ev");
 
     if (symVehicleDamage)
     {
-        aml->Hook(symVehicleDamage, (void*)CAutomobile_VehicleDamage_Hook, (void**)&CAutomobile_VehicleDamage_Orig);
+        aml->Hook((void*)symVehicleDamage, (void*)CAutomobile_VehicleDamage_Hook, (void**)&CAutomobile_VehicleDamage_Orig);
         logger->Info("Hook CAutomobile::VehicleDamage berhasil terpasang!");
     }
     else
@@ -72,6 +72,6 @@ extern "C" void OnModLoad()
 
     if (symDestructor)
     {
-        aml->Hook(symDestructor, (void*)CAutomobile_Destructor_Hook, (void**)&CAutomobile_Destructor_Orig);
+        aml->Hook((void*)symDestructor, (void*)CAutomobile_Destructor_Hook, (void**)&CAutomobile_Destructor_Orig);
     }
 }
