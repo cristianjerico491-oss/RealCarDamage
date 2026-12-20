@@ -2,46 +2,38 @@
 #include <mod/logger.h>
 #include <unordered_map>
 
-// Pengganti resmi makro MYMOD agar langsung terbaca oleh loader AML tanpa header tambahan
-extern "C" const char* __GetModInfo()
+// Wajib pakai visibility("default") karena build.yml memakai -fvisibility=hidden
+extern "C" __attribute__((visibility("default"))) const char* __GetModInfo()
 {
     return "net.custom.realdent|RealisticCarDent|1.0|CustomAuthor";
 }
 
 void* hGTASA = nullptr;
-
-// Menyimpan riwayat berapa kali tiap mobil mengalami benturan
 std::unordered_map<void*, int> hitCounter;
 
-// Pointer fungsi asli CAutomobile::VehicleDamage (terverifikasi dari libGTASA.so ARM32)
 void (*CAutomobile_VehicleDamage_Orig)(void* self, float damageIntensity, unsigned short component, void* damager, void* vecCoors, void* vecDir, int weapon);
 
-// Fungsi Hook yang menggantikan CAutomobile::VehicleDamage
 void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned short component, void* damager, void* vecCoors, void* vecDir, int weapon)
 {
-    // Filter benturan fisik (bukan tembakan peluru biasa) dengan kekuatan benturan > 6.0f
-    if (damageIntensity > 6.0f && (weapon == 54 || weapon == -1 || weapon == 0))
+    // Filter benturan fisik (abaikan senjata api ID 22-34) dengan intensitas > 3.0f
+    bool isGunshot = (weapon >= 22 && weapon <= 34);
+    if (damageIntensity > 3.0f && !isGunshot)
     {
-        // Tambah hitungan jumlah tabrakan untuk mobil ini
         hitCounter[self]++;
         int totalHits = hitCounter[self];
 
-        // Pengali penyok progresif:
-        // Tabrakan ke-1 = 1.8x, ke-2 = 2.15x, ke-3 = 2.5x, dst. (maksimal 4.5x lipat)
-        float dentMultiplier = 1.45f + (totalHits * 0.35f);
-        if (dentMultiplier > 4.5f) dentMultiplier = 4.5f;
+        // Pengali penyok progresif: tabrakan ke-1 = 2.0x, bertambah 0.45x tiap nabrak lagi (maks 5.5x)
+        float dentMultiplier = 1.55f + (totalHits * 0.45f);
+        if (dentMultiplier > 5.5f) dentMultiplier = 5.5f;
 
-        // Terapkan intensitas penyok yang sudah diperbesar ke fungsi asli game
         float boostedDamage = damageIntensity * dentMultiplier;
         CAutomobile_VehicleDamage_Orig(self, boostedDamage, component, damager, vecCoors, vecDir, weapon);
         return;
     }
 
-    // Jika bukan benturan fisik keras, teruskan secara normal
     CAutomobile_VehicleDamage_Orig(self, damageIntensity, component, damager, vecCoors, vecDir, weapon);
 }
 
-// Hapus mobil dari catatan memori saat hancur/despawn agar tidak terjadi memory leak
 void (*CAutomobile_Destructor_Orig)(void* self);
 void CAutomobile_Destructor_Hook(void* self)
 {
@@ -49,7 +41,7 @@ void CAutomobile_Destructor_Hook(void* self)
     CAutomobile_Destructor_Orig(self);
 }
 
-extern "C" void OnModLoad()
+extern "C" __attribute__((visibility("default"))) void OnModLoad()
 {
     logger->SetTag("RealisticCarDent");
     hGTASA = aml->GetLibHandle("libGTASA.so");
