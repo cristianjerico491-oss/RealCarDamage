@@ -2,7 +2,11 @@
 #include <mod/logger.h>
 #include <unordered_map>
 
-MYMOD("net.custom.realdent", "RealisticCarDent", "1.0", "CustomAuthor")
+// Pengganti resmi makro MYMOD agar langsung terbaca oleh loader AML tanpa header tambahan
+extern "C" const char* __GetModInfo()
+{
+    return "net.custom.realdent|RealisticCarDent|1.0|CustomAuthor";
+}
 
 void* hGTASA = nullptr;
 
@@ -56,7 +60,6 @@ extern "C" void OnModLoad()
         return;
     }
 
-    // aml->GetSym mengembalikan uintptr_t pada SDK AML versi terbaru
     uintptr_t symVehicleDamage = aml->GetSym(hGTASA, "_ZN11CAutomobile13VehicleDamageEftP7CEntityP7CVectorS3_11eWeaponType");
     uintptr_t symDestructor    = aml->GetSym(hGTASA, "_ZN11CAutomobileD2Ev");
 
