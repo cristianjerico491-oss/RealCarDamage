@@ -1,5 +1,9 @@
 #include <mod/aml.h>
 #include <mod/logger.h>
+#include <btBulletDynamicsCommon.h>
+#include <BulletSoftBody/btSoftRigidDynamicsWorld.h>
+#include <BulletSoftBody/btSoftBodyHelpers.h>
+#include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
 #include <unordered_map>
 #include <vector>
 #include <cmath>
@@ -11,7 +15,7 @@ extern "C" void* GetInterface(const char* name);
 
 extern "C" __attribute__((visibility("default"))) const char* __GetModInfo()
 {
-    return "net.custom.massspring|MassSpringCarPhysics|1.0|CustomAuthor";
+    return "net.custom.bulletdent|BulletCarDent|1.0|CustomAuthor";
 }
 
 struct RwV3d {
@@ -55,26 +59,26 @@ struct RpAtomic {
     RpGeometry* geometry;
 };
 
-// Struktur simulasi fisika untuk tiap titik poligon (Vertex Node)
-struct SpringNode {
-    RwV3d restPos;       // Posisi asli sebelum penyok
-    RwV3d plasticOffset; // Pergeseran penyok permanen (plastisitas logam)
-    RwV3d currentOffset; // Pergeseran saat ini (termasuk getaran pegas)
-    RwV3d velocity;      // Kecepatan gerak titik logam
+// Komponen Global Bullet Physics SoftBody World
+btSoftBodyRigidBodyCollisionConfiguration* collisionConfig = nullptr;
+btCollisionDispatcher* dispatcher = nullptr;
+btBroadphaseInterface* broadphase = nullptr;
+btSequentialImpulseConstraintSolver* solver = nullptr;
+btSoftRigidDynamicsWorld* softWorld = nullptr;
+btSoftBodyWorldInfo softBodyWorldInfo;
+
+struct BulletCarMesh {
+    btSoftBody* softBody = nullptr;
+    std::vector<btVector3> restPositions;
+    bool isActive = false;
+    int activeFrames = 0;
 };
 
-struct GeometryPhysicsData {
-    bool initialized = false;
-    bool isDirty = false;
-    std::vector<SpringNode> nodes;
-};
+std::unordered_map<RpGeometry*, BulletCarMesh> bulletMeshMap;
 
-// Menyimpan data pegas untuk tiap mesh geometri mobil
-std::unordered_map<RpGeometry*, GeometryPhysicsData> geomPhysicsMap;
-
-struct ImpulseEvent {
-    RwV3d localHitPos;
-    RwV3d localForce;
+struct BulletImpulseData {
+    btVector3 localHitPos;
+    btVector3 localImpulse;
     float radius;
 };
 
@@ -83,153 +87,151 @@ void* (*RpClumpForAllAtomics_Orig)(void* clump, void* (*callback)(RpAtomic*, voi
 void* (*RpGeometryLock_Orig)(RpGeometry* geometry, int lockMode) = nullptr;
 void* (*RpGeometryUnlock_Orig)(RpGeometry* geometry) = nullptr;
 
-// Parameter Fisika Pegas Logam Mobil (bisa disesuaikan)
-const float SPRING_STIFFNESS = 18.0f;  // Kekakuan pelat logam (semakin besar = semakin cepat membal)
-const float SPRING_DAMPING   = 0.82f;  // Redaman getaran (0.0 - 1.0, mencegah getaran tak berhenti)
-const float PLASTIC_RATIO    = 0.78f;  // 78% benturan keras menjadi penyok permanen, 22% membal
-const float MAX_DENT_DEPTH   = 0.42f;  // Batas maksimal kedalaman penyok (meter)
-
-// Callback untuk memberikan gaya dorong (impulse) pada titik massa di area tabrakan
-RpAtomic* ApplyImpulseCallback(RpAtomic* atomic, void* data)
+void InitBulletWorld()
 {
-    if (!atomic || !atomic->geometry || !data) return atomic;
+    if (softWorld) return;
+    collisionConfig = new btSoftBodyRigidBodyCollisionConfiguration();
+    dispatcher = new btCollisionDispatcher(collisionConfig);
+    broadphase = new btDbvtBroadphase();
+    solver = new btSequentialImpulseConstraintSolver();
+    softWorld = new btSoftRigidDynamicsWorld(dispatcher, broadphase, solver, collisionConfig);
+    softWorld->setGravity(btVector3(0, 0, 0)); // Gravitasi ditangani GTA SA, Bullet fokus ke deformasi bodi
+
+    softBodyWorldInfo.m_dispatcher = dispatcher;
+    softBodyWorldInfo.m_broadphase = broadphase;
+    softBodyWorldInfo.m_gravity.setValue(0, 0, 0);
+    softBodyWorldInfo.m_sparsesdf.Initialize();
+}
+
+// Membuat atau memberi impuls pada btSoftBody milik mesh mobil
+RpAtomic* BulletImpulseCallback(RpAtomic* atomic, void* data)
+{
+    if (!atomic || !atomic->geometry || !data || !softWorld) return atomic;
     RpGeometry* geom = atomic->geometry;
-    if (geom->numVertices < 35 || geom->numVertices > 15000 || !geom->morphTarget) return atomic;
+    if (geom->numVertices < 40 || geom->numVertices > 8000 || !geom->morphTarget) return atomic;
 
     RwV3d* verts = geom->morphTarget[0].verts;
     if (!verts) return atomic;
 
-    GeometryPhysicsData& phys = geomPhysicsMap[geom];
-    if (!phys.initialized || (int)phys.nodes.size() != geom->numVertices)
+    BulletCarMesh& carMesh = bulletMeshMap[geom];
+    if (!carMesh.softBody)
     {
-        phys.nodes.resize(geom->numVertices);
+        std::vector<btVector3> btVerts(geom->numVertices);
+        carMesh.restPositions.resize(geom->numVertices);
+
         for (int i = 0; i < geom->numVertices; i++)
         {
-            phys.nodes[i].restPos = verts[i];
-            phys.nodes[i].plasticOffset = {0.0f, 0.0f, 0.0f};
-            phys.nodes[i].currentOffset = {0.0f, 0.0f, 0.0f};
-            phys.nodes[i].velocity = {0.0f, 0.0f, 0.0f};
+            btVector3 pos(verts[i].x, verts[i].y, verts[i].z);
+            btVerts[i] = pos;
+            carMesh.restPositions[i] = pos;
         }
-        phys.initialized = true;
+
+        // Inisialisasi btSoftBody dari titik-titik mesh mobil
+        carMesh.softBody = new btSoftBody(&softBodyWorldInfo, geom->numVertices, btVerts.data(), nullptr);
+
+        // Hubungkan titik terdekat sebagai pegas struktural Bullet Physics
+        for (int i = 0; i < geom->numVertices; i++)
+        {
+            for (int j = i + 1; j < geom->numVertices; j++)
+            {
+                if (btVerts[i].distance2(btVerts[j]) < 0.25f) // Jarak antar node < 0.5m
+                {
+                    carMesh.softBody->appendLink(i, j);
+                }
+            }
+        }
+
+        btSoftBody::Material* pm = carMesh.softBody->appendMaterial();
+        pm->m_kLST = 0.35f; // Kekakuan linear logam
+        pm->m_kAST = 0.35f; // Kekakuan sudut
+        carMesh.softBody->m_cfg.kDP = 0.08f; // Redaman
+        carMesh.softBody->m_cfg.piterations = 2;
+        carMesh.softBody->setTotalMass(1200.0f, false);
+        softWorld->addSoftBody(carMesh.softBody);
     }
 
-    ImpulseEvent* ev = (ImpulseEvent*)data;
-    float radSq = ev->radius * ev->radius;
+    BulletImpulseData* imp = (BulletImpulseData*)data;
+    float radSq = imp->radius * imp->radius;
 
-    for (int i = 0; i < geom->numVertices; i++)
+    // Terapkan gaya dorong Bullet Physics ke node yang terkena tabrakan
+    for (int i = 0; i < carMesh.softBody->m_nodes.size(); i++)
     {
-        RwV3d currentPos = {
-            phys.nodes[i].restPos.x + phys.nodes[i].currentOffset.x,
-            phys.nodes[i].restPos.y + phys.nodes[i].currentOffset.y,
-            phys.nodes[i].restPos.z + phys.nodes[i].currentOffset.z
-        };
-
-        float dx = currentPos.x - ev->localHitPos.x;
-        float dy = currentPos.y - ev->localHitPos.y;
-        float dz = currentPos.z - ev->localHitPos.z;
-        float distSq = dx * dx + dy * dy + dz * dz;
+        btSoftBody::Node& node = carMesh.softBody->m_nodes[i];
+        float distSq = node.m_x.distance2(imp->localHitPos);
 
         if (distSq < radSq)
         {
-            float dist = std::sqrt(distSq);
-            float falloff = 1.0f - (dist / ev->radius);
-            falloff = falloff * falloff;
+            float factor = 1.0f - (std::sqrt(distSq) / imp->radius);
+            factor = factor * factor;
 
-            // Tambahkan kecepatan dorong ke titik massa
-            phys.nodes[i].velocity.x += ev->localForce.x * falloff;
-            phys.nodes[i].velocity.y += ev->localForce.y * falloff;
-            phys.nodes[i].velocity.z += ev->localForce.z * falloff;
-            phys.isDirty = true;
+            // Geser posisi target dan beri gaya ke solver Bullet
+            btVector3 displacement = imp->localImpulse * (factor * 0.18f);
+            btVector3 totalOffset = (node.m_x + displacement) - carMesh.restPositions[i];
+
+            // Batasi maksimal kedalaman penyok 0.40 meter agar tidak menembus kabin
+            if (totalOffset.length() < 0.40f)
+            {
+                node.m_x += displacement;
+                node.m_v += imp->localImpulse * factor;
+            }
         }
     }
 
+    carMesh.isActive = true;
+    carMesh.activeFrames = 45; // Jalankan solver Bullet selama 45 frame setelah benturan
     return atomic;
 }
 
-// Fungsi update simulasi pegas setiap frame game (dt = delta time ~0.025s pada 40 FPS)
-void UpdateAllSpringPhysics(float dt)
+// Sinkronisasi hasil kalkulasi btSoftBody Bullet kembali ke mesh GTA SA
+void StepBulletPhysics(float dt)
 {
-    if (dt <= 0.0f || dt > 0.1f) dt = 0.025f;
+    if (!softWorld) return;
 
-    for (auto& pair : geomPhysicsMap)
+    bool anyActive = false;
+    for (auto& pair : bulletMeshMap)
+    {
+        if (pair.second.isActive && pair.second.activeFrames > 0)
+        {
+            anyActive = true;
+            break;
+        }
+    }
+    if (!anyActive) return;
+
+    softWorld->stepSimulation(dt, 1, dt);
+
+    for (auto& pair : bulletMeshMap)
     {
         RpGeometry* geom = pair.first;
-        GeometryPhysicsData& phys = pair.second;
+        BulletCarMesh& carMesh = pair.second;
 
-        if (!phys.initialized || !phys.isDirty || !geom || !geom->morphTarget) continue;
+        if (!carMesh.isActive || carMesh.activeFrames <= 0 || !carMesh.softBody || !geom->morphTarget) continue;
+
         RwV3d* verts = geom->morphTarget[0].verts;
-        if (!verts) continue;
-
-        if (RpGeometryLock_Orig) RpGeometryLock_Orig(geom, 0x01);
-
-        bool stillMoving = false;
-
-        for (int i = 0; i < geom->numVertices; i++)
+        if (verts)
         {
-            SpringNode& node = phys.nodes[i];
-
-            // Hitung gaya pegas (Hukum Hooke) menuju titik keseimbangan plastis
-            float dispX = node.currentOffset.x - node.plasticOffset.x;
-            float dispY = node.currentOffset.y - node.plasticOffset.y;
-            float dispZ = node.currentOffset.z - node.plasticOffset.z;
-
-            // Jika pelat logam terdorong melewati batas elastis, geser titik penyok permanen (plasticity)
-            float dispMag = std::sqrt(dispX * dispX + dispY * dispY + dispZ * dispZ);
-            if (dispMag > 0.025f)
+            if (RpGeometryLock_Orig) RpGeometryLock_Orig(geom, 0x01);
+            int count = std::min((int)geom->numVertices, (int)carMesh.softBody->m_nodes.size());
+            for (int i = 0; i < count; i++)
             {
-                node.plasticOffset.x += dispX * PLASTIC_RATIO * 0.35f;
-                node.plasticOffset.y += dispY * PLASTIC_RATIO * 0.35f;
-                node.plasticOffset.z += dispZ * PLASTIC_RATIO * 0.35f;
-
-                // Batasi kedalaman penyok maksimal agar bodi tidak tembus ke dalam kabin
-                float plastMag = std::sqrt(
-                    node.plasticOffset.x * node.plasticOffset.x +
-                    node.plasticOffset.y * node.plasticOffset.y +
-                    node.plasticOffset.z * node.plasticOffset.z
-                );
-                if (plastMag > MAX_DENT_DEPTH)
-                {
-                    float scale = MAX_DENT_DEPTH / plastMag;
-                    node.plasticOffset.x *= scale;
-                    node.plasticOffset.y *= scale;
-                    node.plasticOffset.z *= scale;
-                }
+                const btVector3& pos = carMesh.softBody->m_nodes[i].m_x;
+                verts[i].x = pos.x();
+                verts[i].y = pos.y();
+                verts[i].z = pos.z();
             }
-
-            // Akselerasi pegas: F = -k * x
-            float accelX = -SPRING_STIFFNESS * (node.currentOffset.x - node.plasticOffset.x);
-            float accelY = -SPRING_STIFFNESS * (node.currentOffset.y - node.plasticOffset.y);
-            float accelZ = -SPRING_STIFFNESS * (node.currentOffset.z - node.plasticOffset.z);
-
-            node.velocity.x = (node.velocity.x + accelX * dt) * SPRING_DAMPING;
-            node.velocity.y = (node.velocity.y + accelY * dt) * SPRING_DAMPING;
-            node.velocity.z = (node.velocity.z + accelZ * dt) * SPRING_DAMPING;
-
-            node.currentOffset.x += node.velocity.x * dt;
-            node.currentOffset.y += node.velocity.y * dt;
-            node.currentOffset.z += node.velocity.z * dt;
-
-            // Terapkan posisi baru ke mesh RenderWare
-            verts[i].x = node.restPos.x + node.currentOffset.x;
-            verts[i].y = node.restPos.y + node.currentOffset.y;
-            verts[i].z = node.restPos.z + node.currentOffset.z;
-
-            // Cek apakah titik ini masih bergetar
-            float speedSq = node.velocity.x * node.velocity.x + node.velocity.y * node.velocity.y + node.velocity.z * node.velocity.z;
-            if (speedSq > 0.0001f) stillMoving = true;
+            if (RpGeometryUnlock_Orig) RpGeometryUnlock_Orig(geom);
         }
 
-        if (RpGeometryUnlock_Orig) RpGeometryUnlock_Orig(geom);
-        phys.isDirty = stillMoving;
+        carMesh.activeFrames--;
+        if (carMesh.activeFrames <= 0) carMesh.isActive = false;
     }
 }
 
-// Hook CAutomobile::VehicleDamage untuk menangkap benturan
 void (*CAutomobile_VehicleDamage_Orig)(void* self, float damageIntensity, unsigned short component, void* damager, RwV3d* vecCoors, RwV3d* vecDir, int weapon);
 void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned short component, void* damager, RwV3d* vecCoors, RwV3d* vecDir, int weapon)
 {
     bool isGunshot = (weapon >= 22 && weapon <= 34);
-    if (self && vecCoors && damageIntensity > 5.0f && !isGunshot && RpClumpForAllAtomics_Orig)
+    if (self && vecCoors && damageIntensity > 6.0f && !isGunshot && RpClumpForAllAtomics_Orig)
     {
         RwMatrix* mat = *(RwMatrix**)((uintptr_t)self + 0x14);
         void* rwClump = *(void**)((uintptr_t)self + 0x18);
@@ -240,21 +242,50 @@ void CAutomobile_VehicleDamage_Hook(void* self, float damageIntensity, unsigned 
             float relY = vecCoors->y - mat->pos.y;
             float relZ = vecCoors->z - mat->pos.z;
 
-            ImpulseEvent ev;
-            ev.localHitPos.x = relX * mat->right.x + relY * mat->right.y + relZ * mat->right.z;
-            ev.localHitPos.y = relX * mat->up.x    + relY * mat->up.y    + relZ * mat->up.z;
-            ev.localHitPos.z = relX * mat->at.x    + relY * mat->at.y    + relZ * mat->at.z;
+            BulletImpulseData imp;
+            imp.localHitPos.setValue(
+                relX * mat->right.x + relY * mat->right.y + relZ * mat->right.z,
+                relX * mat->up.x    + relY * mat->up.y    + relZ * mat->up.z,
+                relX * mat->at.x    + relY * mat->at.y    + relZ * mat->at.z
+            );
 
-            float forceMag = damageIntensity * 0.045f;
-            if (forceMag > 6.5f) forceMag = 6.5f;
+            float power = damageIntensity * 0.03f;
+            if (power > 2.5f) power = 2.5f;
 
             if (vecDir)
             {
-                ev.localForce.x = (vecDir->x * mat->right.x + vecDir->y * mat->right.y + vecDir->z * mat->right.z) * forceMag;
-                ev.localForce.y = (vecDir->x * mat->up.x    + vecDir->y * mat->up.y    + vecDir->z * mat->up.z) * forceMag;
-                ev.localForce.z = (vecDir->x * mat->at.x    + vecDir->y * mat->at.y    + vecDir->z * mat->at.z) * forceMag;
+                imp.localImpulse.setValue(
+                    (vecDir->x * mat->right.x + vecDir->y * mat->right.y + vecDir->z * mat->right.z) * power,
+                    (vecDir->x * mat->up.x    + vecDir->y * mat->up.y    + vecDir->z * mat->up.z) * power,
+                    (vecDir->x * mat->at.x    + vecDir->y * mat->at.y    + vecDir->z * mat->at.z) * power
+                );
             }
             else
             {
-                float len = std::sqrt(ev.localHitPos.x * ev.localHitPos.x + ev.localHitPos.y * ev.localHitPos.y + ev.localHitPos.z * ev.localHitPos.z);
-                if (len > 0.01f)
+                btVector3 dir = -imp.localHitPos;
+                if (dir.length2() > 0.001f) dir.normalize();
+                imp.localImpulse = dir * power;
+            }
+
+            imp.radius = 0.90f;
+            RpClumpForAllAtomics_Orig(rwClump, BulletImpulseCallback, &imp);
+        }
+    }
+
+    CAutomobile_VehicleDamage_Orig(self, damageIntensity, component, damager, vecCoors, vecDir, weapon);
+}
+
+void (*CAutomobile_Fix_Orig)(void* self);
+void CAutomobile_Fix_Hook(void* self)
+{
+    CAutomobile_Fix_Orig(self);
+    if (self && RpClumpForAllAtomics_Orig)
+    {
+        void* rwClump = *(void**)((uintptr_t)self + 0x18);
+        if (rwClump)
+        {
+            RpClumpForAllAtomics_Orig(rwClump, [](RpAtomic* atomic, void*) -> RpAtomic* {
+                if (atomic && atomic->geometry)
+                {
+                    auto it = bulletMeshMap.find(atomic->geometry);
+                    if (it != bulletMeshMap.end() && it->second.softBody && atomic->geometry->morphTarget)
